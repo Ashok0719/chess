@@ -1,0 +1,80 @@
+{
+  "manifest_version": 3,
+  "name": "ChessHelper AI",
+  "version": "1.0.12",
+  "minimum_chrome_version": "109",
+  "homepage_url": "https://chesshelper.ai",
+  "description": "Chess position analysis and visual move suggestions for supported chess websites.",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "notifications"
+  ],
+  "host_permissions": [
+    "*://*.chess.com/*",
+    "*://*.lichess.org/*",
+    "https://chesshelper.ai/*",
+    "https://www.chesshelper.ai/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.lichess.org/*"
+      ],
+      "js": [
+        "content/lichess-trusted-events.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "*://*.chess.com/*",
+        "*://*.lichess.org/*"
+      ],
+      "js": [
+        "config.js",
+        "lib/chess.min.js",
+        "content/position-utils.js",
+        "content/board-pick.js",
+        "content/canvas-board.js",
+        "content/content.js",
+        "content/overlay.js"
+      ],
+      "css": [
+        "content/styles.css"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "*://chesshelper.ai/extension/*",
+        "*://www.chesshelper.ai/extension/*"
+      ],
+      "js": [
+        "content-connect.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "background/service-worker.js"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "ChessHelper AI",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self';"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
