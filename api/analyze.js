@@ -1,73 +1,160 @@
+
 import { spawn } from "child_process";
 import path from "path";
+import readline from "readline";
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "POST only" });
   }
 
-  const { fen, depth = 15 } = req.body || {};
+  let body = req.body || {};
 
-  if (!fen) {
-    return res.status(400).json({ error: "FEN required" });
+  if (typeof body === "string") {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      return res.status(400).json({ error: "Invalid JSON" });
+    }
   }
+
+  const { fen, depth = 10 } = body;
+
+  if (
+    typeof fen !== "string" ||
+    fen.trim().split(/\s+/).length !== 6 ||
+    !/^[rnbqkpRNBQKP1-8/]+$/.test(fen.split(" ")[0])
+  ) {
+    return res.status(400).json({ error: "Invalid FEN" });
+  }
+
+  const searchDepth = Math.max(
+    1,
+    Math.min(Number(depth) || 10, 18)
+  );
 
   const enginePath = path.join(
     process.cwd(),
-    "node_modules/stockfish/src/stockfish-nnue-16-single.js"
+    "node_modules",
+    "stockfish",
+    "src",
+    "stockfish-nnue-16-single.js"
   );
 
-  const engine = spawn(process.execPath, [enginePath]);
-
-  let output = "";
+  let engine;
   let finished = false;
+  let bestScore = null;
+  let actualDepth = 0;
+
+  const finish = (status, data) => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timeout);
+
+    if (engine && !engine.killed) {
+      engine.kill();
+    }
+
+    return res.status(status).json(data);
+  };
 
   const timeout = setTimeout(() => {
-    if (!finished) {
-      finished = true;
-      engine.kill();
-      res.status(504).json({ error: "Engine timeout" });
-    }
+    finish(504, { error: "Engine timeout" });
   }, 25000);
 
-  engine.stdout.on("data", (data) => {
-    output += data.toString();
+  try {
+    engine = spawn(process.execPath, [enginePath], {
+      cwd: path.dirname(enginePath),
+      stdio: ["pipe", "pipe", "pipe"]
+    });
 
-    const match = output.match(/bestmove\s+(\S+)(?:\s+ponder\s+(\S+))?/);
+    const reader = readline.createInterface({
+      input: engine.stdout
+    });
 
-    if (match && !finished) {
-      finished = true;
-      clearTimeout(timeout);
-      engine.kill();
+    let stage = "uci";
 
-      res.status(200).json({
-        success: true,
-        analysis: {
-          bestMove: match[1],
-          ponder: match[2] || null,
-          evaluation: 0,
-          mate: null,
-          depth: Number(depth)
-        },
-        meta: {
-          fallbackUsed: false,
-          alternativeUsed: false,
-          cached: false
+    reader.on("line", (line) => {
+      if (finished) return;
+
+      if (stage === "uci" && line === "uciok") {
+        stage = "ready";
+        engine.stdin.write("isready\n");
+        return;
+      }
+
+      if (stage === "ready" && line === "readyok") {
+        stage = "search";
+        engine.stdin.write(`position fen ${fen}\n`);
+        engine.stdin.write(`go depth ${searchDepth}\n`);
+        return;
+      }
+
+      if (stage === "search") {
+        const depthMatch = line.match(/\bdepth (\d+)/);
+        const scoreMatch = line.match(
+          /\bscore (cp|mate) (-?\d+)/
+        );
+
+        if (depthMatch && scoreMatch) {
+          const currentDepth = Number(depthMatch[1]);
+
+          if (currentDepth >= actualDepth) {
+            actualDepth = currentDepth;
+
+            if (scoreMatch[1] === "cp") {
+              bestScore = {
+                evaluation: Number(scoreMatch[2]) / 100,
+                mate: null
+              };
+            } else {
+              bestScore = {
+                evaluation: 0,
+                mate: Number(scoreMatch[2])
+              };
+            }
+          }
         }
-      });
-    }
-  });
 
-  engine.on("error", (error) => {
-    if (!finished) {
-      finished = true;
-      clearTimeout(timeout);
-      res.status(500).json({ error: error.message });
-    }
-  });
+        const bestMoveMatch = line.match(
+          /^bestmove\s+(\S+)(?:\s+ponder\s+(\S+))?/
+        );
 
-  engine.stdin.write("uci\n");
-  engine.stdin.write("isready\n");
-  engine.stdin.write(`position fen ${fen}\n`);
-  engine.stdin.write(`go depth ${Math.min(Number(depth) || 15, 20)}\n`);
+        if (bestMoveMatch) {
+          finish(200, {
+            success: true,
+            analysis: {
+              bestMove: bestMoveMatch[1],
+              ponder: bestMoveMatch[2] || null,
+              evaluation: bestScore?.evaluation ?? 0,
+              mate: bestScore?.mate ?? null,
+              depth: actualDepth
+            },
+            meta: {
+              fallbackUsed: false,
+              alternativeUsed: false,
+              cached: false
+            }
+          });
+        }
+      }
+    });
+
+    engine.on("error", (error) => {
+      finish(500, { error: error.message });
+    });
+
+    engine.on("close", (code) => {
+      if (!finished) {
+        finish(500, {
+          error: `Engine stopped unexpectedly (${code})`
+        });
+      }
+    });
+
+    engine.stdin.write("uci\n");
+
+  } catch (error) {
+    finish(500, { error: error.message });
+  }
 }
